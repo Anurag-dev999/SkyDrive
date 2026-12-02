@@ -104,6 +104,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const inFlightSignedUrlRef = useRef<Map<string, Promise<string | null>>>(new Map())
   const batchQueueRef = useRef<Map<string, Array<(url: string | null) => void>>>(new Map())
   const batchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const activeUserIdRef = useRef<string | null>(null)
   const uploadingFilesRef = useRef<UploadingFile[]>([])
   useEffect(() => {
     uploadingFilesRef.current = uploadingFiles
@@ -228,6 +229,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       .eq('user_id', userId)
       .order('upload_date', { ascending: false })
 
+    if (activeUserIdRef.current !== userId) {
+      return false
+    }
+
     if (error) {
       console.error('Error fetching files:', error)
       toast.error('Failed to load files')
@@ -238,85 +243,117 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return true
   }, [])
 
-  // Auth state listener
+  // Keep auth listener & getSession() purely synchronous (no supabase.from calls inside
+  // onAuthStateChange, which would deadlock signInWithPassword() in supabase-js v2).
   useEffect(() => {
     let mounted = true
-    const loadingFallback = setTimeout(() => {
-      if (mounted) {
-        setLoading(false)
-      }
-    }, 4000)
 
-    const applySession = async (session: Session | null) => {
+    const syncUserFromSession = (session: Session | null) => {
       if (!mounted) return
 
       if (session?.user) {
-        const { data: profile } = await supabase
-          .from('profiles')
-          .select('*')
-          .eq('id', session.user.id)
-          .maybeSingle()
-
-        const resolvedAvatar = await resolveAvatarDisplayUrl(profile?.avatar_url)
-        if (!mounted) return
-
+        activeUserIdRef.current = session.user.id
         const email = session.user.email ?? ''
         const fallbackName =
           (session.user.user_metadata?.name as string | undefined) ||
           email.split('@')[0] ||
           'User'
 
-        setUser({
-          id: session.user.id,
-          email,
-          name: profile?.name || fallbackName,
-          avatar: resolvedAvatar.avatar,
-          avatarPath: resolvedAvatar.avatarPath,
-        })
-
-        await fetchFiles(session.user.id)
+        setUser((prev) =>
+          prev && prev.id === session.user.id
+            ? { ...prev, email }
+            : {
+                id: session.user.id,
+                email,
+                name: fallbackName,
+              }
+        )
       } else {
+        activeUserIdRef.current = null
         setUser(null)
         setFiles([])
       }
+
+      setLoading(false)
     }
 
-    const initAuth = async () => {
-      try {
-        const { data, error } = await supabase.auth.getSession()
+    supabase.auth
+      .getSession()
+      .then(({ data, error }) => {
         if (error) {
           console.error('Error getting session:', error)
-          if (mounted) {
-            setUser(null)
-            setFiles([])
-          }
+          syncUserFromSession(null)
           return
         }
-        await applySession(data.session)
-      } finally {
-        clearTimeout(loadingFallback)
-        if (mounted) setLoading(false)
-      }
-    }
+        syncUserFromSession(data.session)
+      })
+      .catch((err) => {
+        console.error('Error getting session:', err)
+        syncUserFromSession(null)
+      })
 
-    void initAuth()
-
-    const { data: { subscription } } = supabase.auth.onAuthStateChange(async (event, session) => {
-      if (event === 'INITIAL_SESSION') return
-      await applySession(session)
-      clearTimeout(loadingFallback)
-      if (mounted) setLoading(false)
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((_event, session) => {
+      syncUserFromSession(session)
     })
 
     return () => {
       mounted = false
-      clearTimeout(loadingFallback)
       if (batchTimerRef.current) {
         clearTimeout(batchTimerRef.current)
       }
       subscription.unsubscribe()
     }
-  }, [fetchFiles, resolveAvatarDisplayUrl])
+  }, [])
+
+  // Decoupled profile & files loading after user?.id is established
+  const userId = user?.id ?? null
+
+  useEffect(() => {
+    if (!userId) return
+    let active = true
+
+    const loadUserData = async () => {
+      const { data: profile, error: profileError } = await supabase
+        .from('profiles')
+        .select('name, avatar_url')
+        .eq('id', userId)
+        .maybeSingle()
+
+      if (profileError) {
+        console.error('Error fetching profile:', profileError)
+      }
+
+      if (!active) return
+
+      if (profile) {
+        const resolvedAvatar = await resolveAvatarDisplayUrl(profile.avatar_url)
+        if (!active) return
+
+        setUser((prev) =>
+          prev && prev.id === userId
+            ? {
+                ...prev,
+                name: profile.name || prev.name,
+                avatar: resolvedAvatar.avatar,
+                avatarPath: resolvedAvatar.avatarPath,
+              }
+            : prev
+        )
+      }
+
+      if (active) {
+        await fetchFiles(userId)
+      }
+    }
+
+    void loadUserData()
+
+    return () => {
+      active = false
+    }
+  }, [userId, fetchFiles, resolveAvatarDisplayUrl])
 
   const login = useCallback(async (email: string, password: string): Promise<AuthActionResult> => {
     try {
@@ -493,6 +530,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     } catch (err) {
       console.error('Sign out error:', err)
     } finally {
+      activeUserIdRef.current = null
       signedUrlCacheRef.current.clear()
       inFlightSignedUrlRef.current.clear()
       batchQueueRef.current.clear()
