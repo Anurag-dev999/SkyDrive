@@ -1,9 +1,7 @@
 <div align="center">
-<img src="./public/logo.svg" alt="SkyDrive Logo" width="72" height="72" />
+<img src="./public/logo.svg" alt="SkyDrive Logo" width="68" height="68" />
 <h1>SkyDrive</h1>
-<p>
-<strong>A fast, private-first cloud storage vault built with Next.js 16, Tailwind CSS 4, and Supabase.</strong>
-</p><p>
+<p><strong>A fast, private-first cloud storage vault built with Next.js 16, Tailwind CSS 4, and Supabase.</strong></p><p>
 <img src="https://img.shields.io/badge/Next.js-16-black?style=flat-square&logo=next.js" alt="Next.js 16" />
 <img src="https://img.shields.io/badge/React-19-149eca?style=flat-square&logo=react" alt="React 19" />
 <img src="https://img.shields.io/badge/TypeScript-5-3178c6?style=flat-square&logo=typescript" alt="TypeScript" />
@@ -17,15 +15,12 @@
 <a href="#quick-start">Quick Start</a> •
 <a href="#troubleshooting">Troubleshooting</a>
 </p>
-</div>FeaturesAreaCapabilitiesHybrid Upload EngineDrag-and-drop, empty-state click, or floating action button uploads. Files <= 20 MB use standard uploads with timeout protection; files > 20 MB automatically switch to chunked resumable uploads via tus-js-client.Private-by-Default SecurityAll objects live in a private Supabase Storage bucket (files). Authenticated access uses Row-Level Security (RLS) scoped to <user_id>/... and short-lived signed URLs.Public Link SharingOne-click sharing generates a /share/[id] page for any non-trashed file, powered by dedicated anonymous read/download RLS policies.Smart OrganizationSwitch between Grid and List views, sort by Name, Date, or Size (asc/desc), press / anywhere to search, and filter by My Files, Shared, Recent (7 days), Images, Documents, Videos, or Others.Safe Trash & RecoverySoft-delete files with an instant Undo toast, restore individual items, permanently delete metadata + storage objects, or Empty Trash in one action.Storage & ProfileLive 5 GB quota tracking in the sidebar and Account Profile view, plus light/dark mode support.Architecture┌─────────────────────────┐       HTTPS / JWT        ┌────────────────────────────────────┐
-│     Next.js 16 Client   │ ───────────────────────► │            Supabase Auth           │
-│  React 19 + AppContext  │                          └────────────────────────────────────┘
-│                         │       PostgREST + RLS    ┌────────────────────────────────────┐
-│  • <= 20 MB: Standard   │ ───────────────────────► │  PostgreSQL (profiles, files)      │
-│  • >  20 MB: TUS Chunk  │                          └────────────────────────────────────┘
-│  • /share/[id]: Anon    │       Signed URLs / RLS  ┌────────────────────────────────────┐
-│                         │ ───────────────────────► │  Private Bucket: "files"           │
-└─────────────────────────┘                          └────────────────────────────────────┘
+</div>FeaturesAreaCapabilitiesHybrid Upload EngineDrag-and-drop, empty-state click, or floating action button uploads. Files <= 20 MB use standard uploads with timeout protection; files > 20 MB automatically switch to chunked resumable uploads via tus-js-client.Private-by-Default SecurityAll objects live in a private Supabase Storage bucket (files). Authenticated access uses Row-Level Security (RLS) scoped to <user_id>/... and short-lived signed URLs.Public Link SharingOne-click sharing generates a /share/[id] page for any non-trashed file, powered by dedicated anonymous read/download RLS policies.Smart OrganizationSwitch between Grid and List views, sort by Name, Date, or Size (asc/desc), press / anywhere to search, and filter by My Files, Shared, Recent (7 days), Images, Documents, Videos, or Others.Safe Trash & RecoverySoft-delete files with an instant Undo toast, restore individual items, permanently delete metadata + storage objects, or Empty Trash in one action.Storage & ProfileLive 5 GB quota tracking in the sidebar and Account Profile view, plus light/dark mode support.Architectureflowchart LR
+    Client["Next.js 16 Client\n(React 19 + AppContext)"] -->|JWT Auth| Auth["Supabase Auth"]
+    Client -->|PostgREST + RLS| DB["PostgreSQL\n(profiles, files)"]
+    Client -->|"<= 20 MB: Standard\n> 20 MB: TUS Resumable"| Storage["Private Bucket: files"]
+    Share["/share/id\n(Anonymous Access)"] -->|Anon RLS Policy| DB
+    Share -->|Anon Storage RLS| Storage
 <details>
 <summary><strong>Project Structure</strong> (click to expand)</summary>├── app/
 │   ├── globals.css              # Tailwind CSS 4 theme tokens (light & dark)
