@@ -5,22 +5,25 @@
 -- ============================================================
 
 -- ──────────────────────────────────────────────────────────────
--- 1. Let anonymous users read metadata of shared, non-trashed files
+-- 1. Let visitors (anon and signed-in users) read metadata of
+--    shared, non-trashed files
 -- ──────────────────────────────────────────────────────────────
 
 drop policy if exists "Anon can read shared file metadata" on public.files;
-create policy "Anon can read shared file metadata" on public.files
-  for select to anon
+drop policy if exists "Public can read shared file metadata" on public.files;
+create policy "Public can read shared file metadata" on public.files
+  for select to anon, authenticated
   using (is_shared = true and is_trashed = false);
 
 -- ──────────────────────────────────────────────────────────────
--- 2. Let anonymous users download storage objects for shared files
---    This is what makes the /share/[id] page work without auth.
+-- 2. Let visitors download storage objects for shared files
+--    This is what makes the /share/[id] page work for any visitor.
 -- ──────────────────────────────────────────────────────────────
 
 drop policy if exists "Anon can download shared storage objects" on storage.objects;
-create policy "Anon can download shared storage objects" on storage.objects
-  for select to anon
+drop policy if exists "Public can download shared storage objects" on storage.objects;
+create policy "Public can download shared storage objects" on storage.objects
+  for select to anon, authenticated
   using (
     bucket_id = 'files'
     and exists (

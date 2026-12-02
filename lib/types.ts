@@ -18,6 +18,7 @@ export interface User {
   email: string
   name: string
   avatar?: string
+  avatarPath?: string
 }
 
 export type ViewMode = 'grid' | 'list'

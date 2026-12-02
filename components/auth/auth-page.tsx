@@ -1,64 +1,36 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { useState } from 'react'
 import { LoginForm } from './login-form'
 import { SignupForm } from './signup-form'
 import { ResetForm } from './reset-form'
-import { Cloud, Zap, ShieldCheck, ArrowUpRight } from 'lucide-react'
+import { Cloud, Zap, ShieldCheck, CheckCircle2 } from 'lucide-react'
 
 type AuthView = 'login' | 'signup' | 'reset'
 
-/* ------------------------------------------------------------------ */
-/*  Animated floating orb (background decoration)                      */
-/* ------------------------------------------------------------------ */
-function Orb({ className }: { className?: string }) {
-  return <div className={`absolute rounded-full blur-3xl opacity-30 animate-pulse ${className ?? ''}`} />
-}
-
-/* ------------------------------------------------------------------ */
-/*  Feature card shown in the hero panel                               */
-/* ------------------------------------------------------------------ */
 interface FeatureProps {
   icon: React.ReactNode
   title: string
   description: string
-  delay: number
 }
 
-function FeatureCard({ icon, title, description, delay }: FeatureProps) {
-  const [visible, setVisible] = useState(false)
-  useEffect(() => {
-    const t = setTimeout(() => setVisible(true), delay)
-    return () => clearTimeout(t)
-  }, [delay])
-
+function FeatureCard({ icon, title, description }: FeatureProps) {
   return (
-    <div
-      className={`
-        flex items-start gap-4 p-4 rounded-2xl
-        bg-white/[0.07] dark:bg-white/[0.05]
-        backdrop-blur-md border border-white/10
-        transition-all duration-700 ease-out
-        ${visible ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-6'}
-      `}
-    >
-      <div className="flex-shrink-0 flex items-center justify-center h-10 w-10 rounded-xl bg-white/10 text-white">
+    <div className="flex items-start gap-3.5 rounded-xl border border-white/12 bg-white/[0.06] p-4 backdrop-blur-sm transition-colors duration-200 hover:bg-white/[0.09]">
+      <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-white/12 text-blue-100">
         {icon}
       </div>
       <div>
-        <p className="font-semibold text-white text-sm">{title}</p>
-        <p className="text-white/60 text-xs mt-0.5 leading-relaxed">{description}</p>
+        <p className="text-sm font-semibold text-white">{title}</p>
+        <p className="mt-0.5 text-xs leading-relaxed text-blue-100/75">{description}</p>
       </div>
     </div>
   )
 }
 
-/* ------------------------------------------------------------------ */
-/*  Dot grid for visual depth                                          */
-/* ------------------------------------------------------------------ */
 function DotGrid() {
   return (
-    <svg className="absolute inset-0 w-full h-full opacity-[0.04]" aria-hidden>
+    <svg className="pointer-events-none absolute inset-0 h-full w-full opacity-[0.05]" aria-hidden="true">
       <defs>
         <pattern id="dot-grid" x="0" y="0" width="28" height="28" patternUnits="userSpaceOnUse">
           <circle cx="1" cy="1" r="1" fill="white" />
@@ -69,109 +41,90 @@ function DotGrid() {
   )
 }
 
-/* ------------------------------------------------------------------ */
-/*  Main auth page                                                     */
-/* ------------------------------------------------------------------ */
 export function AuthPage() {
   const [view, setView] = useState<AuthView>('login')
 
-  const features: Omit<FeatureProps, 'delay'>[] = [
+  const features: FeatureProps[] = [
     {
       icon: <Cloud className="h-5 w-5" />,
-      title: 'Cloud-Native Storage',
-      description: 'Secure, always-available storage for all your files across every device.',
+      title: 'Private Cloud Vault',
+      description: 'Every file lives in an isolated, RLS-protected bucket accessible only to you.',
     },
     {
       icon: <Zap className="h-5 w-5" />,
-      title: 'Lightning Fast',
-      description: 'Instant uploads, downloads, and real-time sharing with anyone.',
+      title: 'Resumable Transfers',
+      description: 'Standard and chunked resumable uploads with instant signed-URL previews.',
     },
     {
       icon: <ShieldCheck className="h-5 w-5" />,
-      title: 'Enterprise Security',
-      description: 'End-to-end encryption keeps your files private and protected.',
+      title: 'Controlled Link Sharing',
+      description: 'Generate or revoke public share links in one click with live preview support.',
     },
   ]
 
   return (
-    <main className="flex min-h-screen w-full flex-col lg:flex-row bg-background">
-      {/* ======================== LEFT — HERO PANEL ======================== */}
+    <main className="flex min-h-dvh w-full flex-col bg-background lg:flex-row">
+      {/* Left Hero Panel */}
       <section
-        className="
-          relative flex flex-col justify-center items-start
-          w-full lg:w-[58%] overflow-hidden
-          px-8 sm:px-12 lg:px-16 xl:px-24
-          py-16 lg:py-0
-        "
+        className="relative flex w-full flex-col justify-center overflow-hidden px-6 py-10 sm:px-12 lg:w-[54%] lg:px-16 lg:py-16 xl:px-24"
         style={{
           background:
-            'linear-gradient(135deg, oklch(0.35 0.2 275), oklch(0.28 0.18 265) 50%, oklch(0.22 0.12 250))',
+            'linear-gradient(145deg, #1E3A8A 0%, #1D4ED8 42%, #0F172A 100%)',
         }}
       >
-        {/* Decorative orbs */}
-        <Orb className="h-[500px] w-[500px] -top-40 -left-40 bg-[oklch(0.55_0.22_275)]" />
-        <Orb className="h-[400px] w-[400px] bottom-0 right-0 bg-[oklch(0.62_0.17_155)]" />
-        <Orb className="h-[250px] w-[250px] top-1/2 left-1/3 bg-[oklch(0.5_0.2_290)]" />
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute -top-36 -left-36 h-[420px] w-[420px] rounded-full bg-blue-400/20 blur-3xl"
+        />
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute -bottom-24 right-0 h-[340px] w-[340px] rounded-full bg-sky-400/15 blur-3xl"
+        />
 
-        {/* Dot grid */}
         <DotGrid />
 
-        {/* Content */}
-        <div className="relative z-10 max-w-lg w-full mx-auto lg:mx-0">
-          {/* Logo + badge */}
-          <div className="flex items-center gap-3 mb-10">
-            <div className="flex items-center justify-center h-12 w-12 rounded-2xl bg-white/15 backdrop-blur-sm border border-white/10 shadow-lg shadow-black/10">
-              <img src="/logo.svg" alt="SkyDrive Logo" className="h-8 w-8 object-contain drop-shadow-lg" />
+        <div className="relative z-10 mx-auto w-full max-w-lg lg:mx-0">
+          <div className="mb-6 flex items-center gap-3 lg:mb-10">
+            <div className="flex h-11 w-11 items-center justify-center rounded-xl border border-white/15 bg-white/10 shadow-sm">
+              <img src="/logo.svg" alt="SkyDrive Logo" className="h-7 w-7 object-contain" />
             </div>
-            <span className="text-white/90 font-semibold text-lg tracking-tight">SkyDrive</span>
+            <span className="text-lg font-bold tracking-tight text-white">SkyDrive</span>
           </div>
 
-          {/* Headline */}
-          <h1
-            className="text-4xl sm:text-5xl lg:text-[3.4rem] font-extrabold leading-[1.1] tracking-tight mb-5"
-            style={{
-              background: 'linear-gradient(160deg, #ffffff 30%, rgba(255,255,255,0.55))',
-              WebkitBackgroundClip: 'text',
-              WebkitTextFillColor: 'transparent',
-            }}
-          >
+          <h1 className="mb-3 text-3xl font-extrabold leading-[1.12] tracking-tight text-white sm:text-4xl lg:mb-5 lg:text-5xl">
             Your files,{' '}
-            <span className="block">elevated.</span>
+            <span className="text-blue-200">organized and secure.</span>
           </h1>
 
-          <p className="text-white/55 text-base sm:text-lg leading-relaxed mb-10 max-w-md">
-            Premium cloud storage that's secure, blazing fast, and beautifully simple. Start managing your files like a pro.
+          <p className="max-w-md text-sm leading-relaxed text-blue-100/80 sm:text-base lg:mb-8">
+            Fast cloud storage with instant previews, private vault isolation, and one-click sharing.
           </p>
 
-          {/* Feature cards */}
-          <div className="flex flex-col gap-3 mb-10">
-            {features.map((f, i) => (
-              <FeatureCard key={f.title} {...f} delay={300 + i * 200} />
+          <div className="hidden flex-col gap-3 lg:flex lg:mb-8">
+            {features.map((f) => (
+              <FeatureCard key={f.title} {...f} />
             ))}
           </div>
 
-          {/* Subtle stat bar */}
-          <div className="flex items-center gap-6 text-white/40 text-xs font-medium">
-            <span className="flex items-center gap-1">
-              <ArrowUpRight className="h-3.5 w-3.5" />
-              99.9% Uptime
+          <div className="mt-5 flex flex-wrap items-center gap-x-5 gap-y-2 text-xs font-medium text-blue-100/70 lg:mt-0">
+            <span className="flex items-center gap-1.5">
+              <CheckCircle2 className="h-3.5 w-3.5 text-emerald-300" />
+              5 GB Free Vault
             </span>
-            <span className="h-3 w-px bg-white/20" />
-            <span>256-bit AES</span>
-            <span className="h-3 w-px bg-white/20" />
-            <span>Global CDN</span>
+            <span className="flex items-center gap-1.5">
+              <CheckCircle2 className="h-3.5 w-3.5 text-emerald-300" />
+              Row-Level Security
+            </span>
+            <span className="flex items-center gap-1.5">
+              <CheckCircle2 className="h-3.5 w-3.5 text-emerald-300" />
+              Signed URL Previews
+            </span>
           </div>
         </div>
       </section>
 
-      {/* ======================== RIGHT — AUTH PANEL ======================= */}
-      <section className="relative flex flex-1 flex-col items-center justify-center px-6 sm:px-10 py-12 lg:py-0">
-        {/* Subtle background accents */}
-        <div className="absolute inset-0 -z-10 overflow-hidden">
-          <div className="absolute -top-1/3 right-0 h-[500px] w-[500px] rounded-full bg-primary/5 blur-3xl" />
-          <div className="absolute bottom-0 left-0 h-[350px] w-[350px] rounded-full bg-accent/5 blur-3xl" />
-        </div>
-
+      {/* Right Auth Panel */}
+      <section className="relative flex flex-1 flex-col items-center justify-center px-5 py-10 sm:px-10 lg:py-0">
         <div className="w-full max-w-md">
           {view === 'login' && (
             <LoginForm
@@ -179,16 +132,12 @@ export function AuthPage() {
               onSwitchToReset={() => setView('reset')}
             />
           )}
-          {view === 'signup' && (
-            <SignupForm onSwitchToLogin={() => setView('login')} />
-          )}
-          {view === 'reset' && (
-            <ResetForm onSwitchToLogin={() => setView('login')} />
-          )}
+          {view === 'signup' && <SignupForm onSwitchToLogin={() => setView('login')} />}
+          {view === 'reset' && <ResetForm onSwitchToLogin={() => setView('login')} />}
         </div>
 
-        <p className="mt-8 text-center text-xs text-muted-foreground">
-          SkyDrive Cloud Storage. Secure, fast, and reliable.
+        <p className="mt-6 text-center text-xs text-muted-foreground">
+          SkyDrive Cloud Storage &middot; Private &amp; Encrypted
         </p>
       </section>
     </main>

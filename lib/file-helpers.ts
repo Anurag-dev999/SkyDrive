@@ -1,12 +1,28 @@
-import type { FileItem, FileCategory } from './types'
-
+import type { FileCategory } from './types'
 
 export function formatFileSize(bytes: number): string {
-  if (bytes === 0) return '0 B'
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'
   const k = 1024
-  const sizes = ['B', 'KB', 'MB', 'GB']
-  const i = Math.floor(Math.log(bytes) / Math.log(k))
-  return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + ' ' + sizes[i]
+  const sizes = ['B', 'KB', 'MB', 'GB', 'TB']
+  const i = Math.min(sizes.length - 1, Math.floor(Math.log(bytes) / Math.log(k)))
+  return `${parseFloat((bytes / Math.pow(k, i)).toFixed(1))} ${sizes[i]}`
+}
+
+const TEXT_MIME_TYPES = new Set([
+  'application/json',
+  'application/ld+json',
+  'application/xml',
+  'application/javascript',
+  'application/typescript',
+  'application/x-javascript',
+  'application/x-sh',
+  'application/sql',
+  'application/yaml',
+  'application/x-yaml',
+])
+
+export function isTextMimeType(mimeType: string): boolean {
+  return mimeType.startsWith('text/') || TEXT_MIME_TYPES.has(mimeType)
 }
 
 export function getFileIcon(mimeType: string): string {
@@ -18,21 +34,25 @@ export function getFileIcon(mimeType: string): string {
     mimeType.includes('spreadsheet') ||
     mimeType.includes('excel') ||
     mimeType === 'text/csv'
-  )
+  ) {
     return 'spreadsheet'
+  }
   if (
     mimeType.includes('presentation') ||
     mimeType.includes('powerpoint')
-  )
+  ) {
     return 'presentation'
+  }
   if (
     mimeType.includes('document') ||
     mimeType.includes('word') ||
-    mimeType === 'text/plain'
-  )
+    isTextMimeType(mimeType)
+  ) {
     return 'document'
-  if (mimeType.includes('zip') || mimeType.includes('compressed'))
+  }
+  if (mimeType.includes('zip') || mimeType.includes('compressed') || mimeType.includes('tar')) {
     return 'archive'
+  }
   return 'file'
 }
 
@@ -40,21 +60,21 @@ export function getFileColor(mimeType: string): string {
   const type = getFileIcon(mimeType)
   switch (type) {
     case 'image':
-      return 'text-pink-500'
+      return 'text-pink-600 dark:text-pink-400'
     case 'video':
-      return 'text-red-500'
+      return 'text-rose-600 dark:text-rose-400'
     case 'audio':
-      return 'text-orange-500'
+      return 'text-amber-600 dark:text-amber-400'
     case 'pdf':
-      return 'text-red-600'
+      return 'text-red-600 dark:text-red-400'
     case 'spreadsheet':
-      return 'text-emerald-500'
+      return 'text-emerald-600 dark:text-emerald-400'
     case 'presentation':
-      return 'text-amber-500'
+      return 'text-orange-600 dark:text-orange-400'
     case 'document':
-      return 'text-blue-500'
+      return 'text-blue-600 dark:text-blue-400'
     case 'archive':
-      return 'text-purple-500'
+      return 'text-violet-600 dark:text-violet-400'
     default:
       return 'text-muted-foreground'
   }
@@ -71,10 +91,10 @@ export function getFileCategory(mimeType: string): FileCategory {
     mimeType.includes('excel') ||
     mimeType.includes('presentation') ||
     mimeType.includes('powerpoint') ||
-    mimeType === 'text/plain' ||
-    mimeType === 'text/csv'
-  )
+    isTextMimeType(mimeType)
+  ) {
     return 'documents'
+  }
   return 'others'
 }
 
@@ -84,5 +104,3 @@ export function getFileCategory(mimeType: string): FileCategory {
 export function generateId(): string {
   return crypto.randomUUID()
 }
-
-// End of file-helpers.ts

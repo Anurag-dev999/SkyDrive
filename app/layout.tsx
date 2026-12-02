@@ -1,19 +1,28 @@
 import type { Metadata, Viewport } from 'next'
-import { Inter, JetBrains_Mono } from 'next/font/google'
+import { Plus_Jakarta_Sans, JetBrains_Mono } from 'next/font/google'
 import { ThemeProvider } from '@/components/theme-provider'
 import { AppProvider } from '@/context/app-context'
 import { Toaster } from 'sonner'
 import './globals.css'
 
-const inter = Inter({ subsets: ['latin'], variable: '--font-inter' })
-const jetbrainsMono = JetBrains_Mono({ subsets: ['latin'], variable: '--font-jetbrains' })
+const jakarta = Plus_Jakarta_Sans({
+  subsets: ['latin'],
+  weight: ['400', '500', '600', '700', '800'],
+  variable: '--font-jakarta',
+})
+
+const jetbrainsMono = JetBrains_Mono({
+  subsets: ['latin'],
+  variable: '--font-jetbrains',
+})
 
 export const metadata: Metadata = {
   title: {
     default: 'SkyDrive | Premium Cloud Storage',
-    template: '%s | SkyDrive'
+    template: '%s | SkyDrive',
   },
-  description: 'Your secure, high-performance vault for all your digital assets. Experience seamless file management with SkyDrive.',
+  description:
+    'Your secure, high-performance vault for all your digital assets. Experience seamless file management with SkyDrive.',
   keywords: ['Cloud Storage', 'Secure Files', 'SkyDrive', 'Supabase Storage', 'Next.js App'],
   authors: [{ name: 'Anurag' }],
   creator: 'Anurag',
@@ -25,15 +34,16 @@ export const metadata: Metadata = {
     ],
     shortcut: '/favicon.ico',
     apple: '/apple-icon.png',
-  }
+  },
 }
 
 export const viewport: Viewport = {
+  width: 'device-width',
+  initialScale: 1,
   themeColor: [
-    { media: '(prefers-color-scheme: light)', color: '#F9FAFB' },
-    { media: '(prefers-color-scheme: dark)', color: '#0F172A' },
+    { media: '(prefers-color-scheme: light)', color: '#F8FAFC' },
+    { media: '(prefers-color-scheme: dark)', color: '#0B1120' },
   ],
-  maximumScale: 1,
 }
 
 export default function RootLayout({
@@ -43,17 +53,15 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="en" suppressHydrationWarning>
-      <body className={`${inter.variable} ${jetbrainsMono.variable} font-sans antialiased`}>
+      <body className={`${jakarta.variable} ${jetbrainsMono.variable} font-sans antialiased`}>
         <ThemeProvider
           attribute="class"
           defaultTheme="light"
           enableSystem
           disableTransitionOnChange
         >
-          <AppProvider>
-            {children}
-          </AppProvider>
-          <Toaster position="bottom-right" richColors />
+          <AppProvider>{children}</AppProvider>
+          <Toaster position="bottom-right" richColors closeButton />
         </ThemeProvider>
       </body>
     </html>

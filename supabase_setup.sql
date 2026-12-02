@@ -161,3 +161,38 @@ create policy "Owner can delete own objects" on storage.objects
     bucket_id = 'files'
     and (storage.foldername(name))[1] = auth.uid()::text
   );
+
+-- ──────────────────────────────────────────────────────────────
+-- 6. Server-side 5 GiB storage quota enforcement
+-- ──────────────────────────────────────────────────────────────
+
+create or replace function public.enforce_storage_quota()
+returns trigger as $$
+declare
+  max_quota bigint := 5368709120; -- 5 GiB
+  current_used bigint;
+begin
+  if new.is_trashed then
+    return new;
+  end if;
+
+  select coalesce(sum(file_size), 0)
+    into current_used
+    from public.files
+   where user_id = new.user_id
+     and is_trashed = false
+     and (new.id is null or id <> new.id);
+
+  if current_used + new.file_size > max_quota then
+    raise exception 'Storage quota exceeded (5 GiB limit)'
+      using errcode = 'check_violation';
+  end if;
+
+  return new;
+end;
+$$ language plpgsql security definer;
+
+drop trigger if exists enforce_files_storage_quota on public.files;
+create trigger enforce_files_storage_quota
+  before insert or update of is_trashed, file_size on public.files
+  for each row execute function public.enforce_storage_quota();

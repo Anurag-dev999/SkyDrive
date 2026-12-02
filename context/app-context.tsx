@@ -1,9 +1,9 @@
 'use client'
 
-import React, { createContext, useContext, useState, useCallback, useEffect } from 'react'
+import React, { createContext, useContext, useState, useCallback, useEffect, useRef } from 'react'
 import type { Session } from '@supabase/supabase-js'
 import type { FileItem, User, ViewMode, SortBy, SortOrder, SidebarSection } from '@/lib/types'
-import { generateId } from '@/lib/file-helpers'
+import { formatFileSize, generateId } from '@/lib/file-helpers'
 import { supabase } from '@/lib/supabase'
 import { toast } from 'sonner'
 
@@ -12,6 +12,17 @@ interface UploadingFile {
   name: string
   progress: number
   size: number
+}
+
+export interface AuthActionResult {
+  success: boolean
+  error?: string
+}
+
+export interface ProfileUpdateInput {
+  name?: string
+  avatarFile?: File | null
+  removeAvatar?: boolean
 }
 
 interface AppContextType {
@@ -23,16 +34,18 @@ interface AppContextType {
   searchQuery: string
   activeSection: SidebarSection
   uploadingFiles: UploadingFile[]
-  login: (email: string, password: string) => Promise<boolean>
-  signup: (name: string, email: string, password: string) => Promise<boolean>
-  logout: () => void
-  uploadFiles: (fileList: FileList) => Promise<void>
-  trashFile: (id: string) => Promise<void>
-  restoreFile: (id: string) => Promise<void>
-  permanentDeleteFile: (id: string) => Promise<void>
-  emptyTrash: () => Promise<void>
-  renameFile: (id: string, newName: string) => Promise<void>
-  toggleShare: (id: string) => Promise<void>
+  login: (email: string, password: string) => Promise<AuthActionResult>
+  signup: (name: string, email: string, password: string) => Promise<AuthActionResult>
+  resetPassword: (email: string) => Promise<AuthActionResult>
+  updateProfile: (updates: ProfileUpdateInput) => Promise<boolean>
+  logout: () => Promise<void>
+  uploadFiles: (fileList: FileList | File[]) => Promise<void>
+  trashFile: (id: string) => Promise<boolean>
+  restoreFile: (id: string) => Promise<boolean>
+  permanentDeleteFile: (id: string) => Promise<boolean>
+  emptyTrash: () => Promise<boolean>
+  renameFile: (id: string, newName: string) => Promise<boolean>
+  toggleShare: (id: string) => Promise<boolean>
   refreshFiles: () => Promise<void>
   setViewMode: (mode: ViewMode) => void
   setSortBy: (sort: SortBy) => void
@@ -49,12 +62,16 @@ interface AppContextType {
 const AppContext = createContext<AppContextType | undefined>(undefined)
 const RESUMABLE_UPLOAD_THRESHOLD_BYTES = 20 * 1024 * 1024
 const STANDARD_UPLOAD_TIMEOUT_MS = 120000
+const SIGNED_URL_TTL_SECONDS = 3600
+const SIGNED_URL_CACHE_MS = 50 * 60 * 1000 // Refresh 10 minutes before 1h expiry
+const SIGNED_URL_BATCH_WINDOW_MS = 15
+const MAX_AVATAR_BYTES = 5 * 1024 * 1024
 
-function buildSafeStoragePath(userId: string, originalName: string): string {
+function buildSafeStoragePath(userId: string, originalName: string, folder?: string): string {
   const parts = originalName.split('.')
   const ext = parts.length > 1 ? `.${parts[parts.length - 1].toLowerCase()}` : ''
   const unique = `${Date.now()}_${crypto.randomUUID()}`
-  return `${userId}/${unique}${ext}`
+  return folder ? `${userId}/${folder}/${unique}${ext}` : `${userId}/${unique}${ext}`
 }
 
 function getProjectRefFromUrl(url: string): string | null {
@@ -65,6 +82,10 @@ function getProjectRefFromUrl(url: string): string | null {
   } catch {
     return null
   }
+}
+
+function isExternalUrl(value: string): boolean {
+  return /^(https?:|data:|blob:)/i.test(value)
 }
 
 export function AppProvider({ children }: { children: React.ReactNode }) {
@@ -79,10 +100,127 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [loading, setLoading] = useState(true)
   const [syncing, setSyncing] = useState(false)
 
-  const totalStorage = 5 * 1024 * 1024 * 1024 // 5GB (Premium Allocation)
+  const signedUrlCacheRef = useRef<Map<string, { url: string; expiresAt: number }>>(new Map())
+  const inFlightSignedUrlRef = useRef<Map<string, Promise<string | null>>>(new Map())
+  const batchQueueRef = useRef<Map<string, Array<(url: string | null) => void>>>(new Map())
+  const batchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const uploadingFilesRef = useRef<UploadingFile[]>([])
+  useEffect(() => {
+    uploadingFilesRef.current = uploadingFiles
+  }, [uploadingFiles])
+
+  const totalStorage = 5 * 1024 * 1024 * 1024 // 5 GiB
   const usedStorage = files.filter((f) => !f.is_trashed).reduce((acc, f) => acc + f.file_size, 0)
 
-  // Fetch files from Supabase (manual sync only)
+  const flushSignedUrlBatch = useCallback(async () => {
+    batchTimerRef.current = null
+    const entries = Array.from(batchQueueRef.current.entries())
+    batchQueueRef.current.clear()
+    if (entries.length === 0) return
+
+    const paths = entries.map(([path]) => path)
+
+    const resolvePath = (path: string, url: string | null) => {
+      const callbacks = entries.find(([p]) => p === path)?.[1]
+      if (url) {
+        signedUrlCacheRef.current.set(path, {
+          url,
+          expiresAt: Date.now() + SIGNED_URL_CACHE_MS,
+        })
+      }
+      callbacks?.forEach((cb) => cb(url))
+      inFlightSignedUrlRef.current.delete(path)
+    }
+
+    try {
+      if (paths.length === 1) {
+        const path = paths[0]
+        const { data, error } = await supabase.storage
+          .from('files')
+          .createSignedUrl(path, SIGNED_URL_TTL_SECONDS)
+        if (error || !data?.signedUrl) {
+          console.error('Error creating signed URL:', error)
+          resolvePath(path, null)
+          return
+        }
+        resolvePath(path, data.signedUrl)
+        return
+      }
+
+      const { data, error } = await supabase.storage
+        .from('files')
+        .createSignedUrls(paths, SIGNED_URL_TTL_SECONDS)
+
+      if (error || !data) {
+        console.error('Error batch creating signed URLs:', error)
+        paths.forEach((p) => resolvePath(p, null))
+        return
+      }
+
+      const urlMap = new Map<string, string | null>()
+      for (const item of data) {
+        if (item.path) {
+          urlMap.set(item.path, item.signedUrl || null)
+        }
+      }
+      for (const path of paths) {
+        resolvePath(path, urlMap.get(path) ?? null)
+      }
+    } catch (err) {
+      console.error('Unexpected error creating signed URLs:', err)
+      paths.forEach((p) => resolvePath(p, null))
+    }
+  }, [])
+
+  const getSignedUrl = useCallback(
+    async (path: string): Promise<string | null> => {
+      const cached = signedUrlCacheRef.current.get(path)
+      if (cached && cached.expiresAt > Date.now()) {
+        return cached.url
+      }
+
+      const inFlight = inFlightSignedUrlRef.current.get(path)
+      if (inFlight) {
+        return inFlight
+      }
+
+      const promise = new Promise<string | null>((resolve) => {
+        const existingResolvers = batchQueueRef.current.get(path)
+        if (existingResolvers) {
+          existingResolvers.push(resolve)
+        } else {
+          batchQueueRef.current.set(path, [resolve])
+        }
+
+        if (!batchTimerRef.current) {
+          batchTimerRef.current = setTimeout(() => {
+            void flushSignedUrlBatch()
+          }, SIGNED_URL_BATCH_WINDOW_MS)
+        }
+      })
+
+      inFlightSignedUrlRef.current.set(path, promise)
+      return promise
+    },
+    [flushSignedUrlBatch]
+  )
+
+  const resolveAvatarDisplayUrl = useCallback(
+    async (avatarValue?: string | null): Promise<{ avatar?: string; avatarPath?: string }> => {
+      if (!avatarValue) return {}
+      if (isExternalUrl(avatarValue)) {
+        return { avatar: avatarValue }
+      }
+      const signed = await getSignedUrl(avatarValue)
+      return {
+        avatar: signed || undefined,
+        avatarPath: avatarValue,
+      }
+    },
+    [getSignedUrl]
+  )
+
+  // Fetch files from Supabase
   const fetchFiles = useCallback(async (userId: string): Promise<boolean> => {
     const { data, error } = await supabase
       .from('files')
@@ -107,7 +245,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (mounted) {
         setLoading(false)
       }
-    }, 1500)
+    }, 4000)
 
     const applySession = async (session: Session | null) => {
       if (!mounted) return
@@ -117,17 +255,25 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           .from('profiles')
           .select('*')
           .eq('id', session.user.id)
-          .single()
+          .maybeSingle()
+
+        const resolvedAvatar = await resolveAvatarDisplayUrl(profile?.avatar_url)
+        if (!mounted) return
+
+        const email = session.user.email ?? ''
+        const fallbackName =
+          (session.user.user_metadata?.name as string | undefined) ||
+          email.split('@')[0] ||
+          'User'
 
         setUser({
           id: session.user.id,
-          email: session.user.email!,
-          name: profile?.name || session.user.email?.split('@')[0] || 'User',
-          avatar: profile?.avatar_url,
+          email,
+          name: profile?.name || fallbackName,
+          avatar: resolvedAvatar.avatar,
+          avatarPath: resolvedAvatar.avatarPath,
         })
 
-        // Bug 2 fix: seed the file list immediately after login so the
-        // user never sees an empty drive on first load.
         await fetchFiles(session.user.id)
       } else {
         setUser(null)
@@ -140,52 +286,58 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         const { data, error } = await supabase.auth.getSession()
         if (error) {
           console.error('Error getting session:', error)
-          setUser(null)
-          setFiles([])
+          if (mounted) {
+            setUser(null)
+            setFiles([])
+          }
           return
         }
         await applySession(data.session)
       } finally {
+        clearTimeout(loadingFallback)
         if (mounted) setLoading(false)
       }
     }
 
-    initAuth()
+    void initAuth()
 
-    const { data: { subscription } } = supabase.auth.onAuthStateChange(async (_event, session) => {
+    const { data: { subscription } } = supabase.auth.onAuthStateChange(async (event, session) => {
+      if (event === 'INITIAL_SESSION') return
       await applySession(session)
+      clearTimeout(loadingFallback)
       if (mounted) setLoading(false)
     })
 
     return () => {
       mounted = false
       clearTimeout(loadingFallback)
+      if (batchTimerRef.current) {
+        clearTimeout(batchTimerRef.current)
+      }
       subscription.unsubscribe()
     }
-  }, [])
+  }, [fetchFiles, resolveAvatarDisplayUrl])
 
-  const login = useCallback(async (email: string, password: string) => {
+  const login = useCallback(async (email: string, password: string): Promise<AuthActionResult> => {
     try {
       const { error } = await supabase.auth.signInWithPassword({ email, password })
       if (error) {
-        // this can also be a CORS issue or network failure returning a message
         toast.error(error.message)
-        return false
+        return { success: false, error: error.message }
       }
-      return true
+      return { success: true }
     } catch (err) {
-      // supabase-js sometimes throws a TypeError on network failures (e.g. CORS, offline)
       console.error('login error', err)
-      toast.error(
+      const message =
         err instanceof Error
           ? `Network error: ${err.message}`
-          : 'An unknown network error occurred',
-      )
-      return false
+          : 'An unknown network error occurred'
+      toast.error(message)
+      return { success: false, error: message }
     }
   }, [])
 
-  const signup = useCallback(async (name: string, email: string, password: string) => {
+  const signup = useCallback(async (name: string, email: string, password: string): Promise<AuthActionResult> => {
     try {
       const { error } = await supabase.auth.signUp({
         email,
@@ -196,44 +348,197 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       })
       if (error) {
         toast.error(error.message)
-        return false
+        return { success: false, error: error.message }
       }
       toast.success('Check your email for the confirmation link!')
-      return true
+      return { success: true }
     } catch (err) {
       console.error('signup error', err)
-      toast.error(
+      const message =
         err instanceof Error
           ? `Network error: ${err.message}`
-          : 'An unknown network error occurred',
-      )
-      return false
+          : 'An unknown network error occurred'
+      toast.error(message)
+      return { success: false, error: message }
     }
   }, [])
 
+  const resetPassword = useCallback(async (email: string): Promise<AuthActionResult> => {
+    try {
+      const redirectTo =
+        typeof window !== 'undefined' ? `${window.location.origin}/reset-password` : undefined
+      const { error } = await supabase.auth.resetPasswordForEmail(email, {
+        redirectTo,
+      })
+      if (error) {
+        toast.error(error.message)
+        return { success: false, error: error.message }
+      }
+      toast.success('Password reset link sent!')
+      return { success: true }
+    } catch (err) {
+      console.error('resetPassword error', err)
+      const message =
+        err instanceof Error
+          ? `Network error: ${err.message}`
+          : 'An unknown network error occurred'
+      toast.error(message)
+      return { success: false, error: message }
+    }
+  }, [])
+
+  const updateProfile = useCallback(
+    async ({ name, avatarFile, removeAvatar }: ProfileUpdateInput): Promise<boolean> => {
+      if (!user) return false
+
+      const trimmedName = name !== undefined ? name.trim() : user.name
+      if (!trimmedName) {
+        toast.error('Display name cannot be empty')
+        return false
+      }
+
+      let nextAvatarDbValue: string | null | undefined = undefined
+      let nextAvatarPath = user.avatarPath
+      let nextAvatarDisplayUrl = user.avatar
+      const previousAvatarPath = user.avatarPath
+
+      if (avatarFile) {
+        if (!avatarFile.type.startsWith('image/')) {
+          toast.error('Please select an image file for your avatar')
+          return false
+        }
+        if (avatarFile.size > MAX_AVATAR_BYTES) {
+          toast.error('Avatar image must be 5 MB or smaller')
+          return false
+        }
+
+        const newPath = buildSafeStoragePath(user.id, avatarFile.name, 'avatar')
+        const { error: uploadError } = await supabase.storage
+          .from('files')
+          .upload(newPath, avatarFile, {
+            upsert: false,
+            contentType: avatarFile.type || 'image/png',
+          })
+
+        if (uploadError) {
+          console.error('Avatar upload error:', uploadError)
+          toast.error('Failed to upload avatar')
+          return false
+        }
+
+        nextAvatarDbValue = newPath
+        nextAvatarPath = newPath
+        nextAvatarDisplayUrl = (await getSignedUrl(newPath)) || undefined
+      } else if (removeAvatar) {
+        nextAvatarDbValue = null
+        nextAvatarPath = undefined
+        nextAvatarDisplayUrl = undefined
+      }
+
+      const profilePatch: {
+        name: string
+        updated_at: string
+        avatar_url?: string | null
+      } = {
+        name: trimmedName,
+        updated_at: new Date().toISOString(),
+      }
+      if (nextAvatarDbValue !== undefined) {
+        profilePatch.avatar_url = nextAvatarDbValue
+      }
+
+      const { error: dbError } = await supabase
+        .from('profiles')
+        .update(profilePatch)
+        .eq('id', user.id)
+
+      if (dbError) {
+        console.error('Profile update error:', dbError)
+        if (avatarFile && nextAvatarPath) {
+          await supabase.storage.from('files').remove([nextAvatarPath]).catch(() => undefined)
+        }
+        toast.error('Failed to update profile')
+        return false
+      }
+
+      if (trimmedName !== user.name) {
+        await supabase.auth.updateUser({ data: { name: trimmedName } }).catch(() => undefined)
+      }
+
+      if ((avatarFile || removeAvatar) && previousAvatarPath && previousAvatarPath !== nextAvatarPath) {
+        signedUrlCacheRef.current.delete(previousAvatarPath)
+        await supabase.storage.from('files').remove([previousAvatarPath]).catch(() => undefined)
+      }
+
+      setUser((prev) =>
+        prev
+          ? {
+              ...prev,
+              name: trimmedName,
+              avatar: nextAvatarDisplayUrl,
+              avatarPath: nextAvatarPath,
+            }
+          : null
+      )
+
+      toast.success('Profile updated')
+      return true
+    },
+    [user, getSignedUrl]
+  )
+
   const logout = useCallback(async () => {
-    await supabase.auth.signOut()
-    setUser(null)
-    setFiles([])
-    setSearchQuery('')
-    setActiveSection('my-files')
-    setLoading(false)
-  // Bug 3 fix: supabase is a module-level singleton, not a reactive dep.
+    try {
+      await supabase.auth.signOut()
+    } catch (err) {
+      console.error('Sign out error:', err)
+    } finally {
+      signedUrlCacheRef.current.clear()
+      inFlightSignedUrlRef.current.clear()
+      batchQueueRef.current.clear()
+      if (batchTimerRef.current) {
+        clearTimeout(batchTimerRef.current)
+        batchTimerRef.current = null
+      }
+      setUploadingFiles([])
+      setUser(null)
+      setFiles([])
+      setSearchQuery('')
+      setActiveSection('my-files')
+      setLoading(false)
+    }
   }, [])
 
   /**
    * Orchestrates the multi-step upload process:
-   * 1. Generates a unique path in Supabase Storage.
-   * 2. Uploads the binary file data.
+   * 1. Enforces remaining storage quota (including in-flight uploads).
+   * 2. Uploads the binary file data to Supabase Storage.
    * 3. Records the file metadata in the database.
-   * 4. Updates the local UI state for immediate feedback.
+   * 4. Updates local state for immediate feedback.
    */
   const uploadFiles = useCallback(
     async (fileList: FileList | File[]) => {
       if (!user) return
 
       const fileArray = Array.from(fileList)
-      const newUploads: UploadingFile[] = fileArray.map((f) => ({
+      const acceptedFiles: File[] = []
+      const inFlightBytes = uploadingFilesRef.current.reduce((acc, u) => acc + u.size, 0)
+      let projectedUsed = usedStorage + inFlightBytes
+
+      for (const file of fileArray) {
+        if (projectedUsed + file.size > totalStorage) {
+          toast.error(
+            `Not enough storage for "${file.name}". ${formatFileSize(Math.max(0, totalStorage - projectedUsed))} remaining.`
+          )
+          continue
+        }
+        projectedUsed += file.size
+        acceptedFiles.push(file)
+      }
+
+      if (acceptedFiles.length === 0) return
+
+      const newUploads: UploadingFile[] = acceptedFiles.map((f) => ({
         id: generateId(),
         name: f.name,
         progress: 0,
@@ -254,6 +559,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           progress = Math.min(progress + 5, 85)
           setUploadProgress(uploadInfo.id, progress)
         }, 1200)
+        let timeoutId: ReturnType<typeof setTimeout> | undefined
 
         try {
           const uploadPromise = supabase.storage
@@ -264,13 +570,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             })
 
           const timeoutPromise = new Promise<never>((_, reject) => {
-            setTimeout(() => reject(new Error('Upload timed out. Please try again.')), STANDARD_UPLOAD_TIMEOUT_MS)
+            timeoutId = setTimeout(
+              () => reject(new Error('Upload timed out. Please try again.')),
+              STANDARD_UPLOAD_TIMEOUT_MS
+            )
           })
 
-          const result = await Promise.race([uploadPromise, timeoutPromise])
-          return result
+          return await Promise.race([uploadPromise, timeoutPromise])
         } finally {
           clearInterval(progressTimer)
+          if (timeoutId) clearTimeout(timeoutId)
         }
       }
 
@@ -328,12 +637,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         })
       }
 
-      // Function to handle a single file upload
       const uploadSingleFile = async (file: File, uploadInfo: UploadingFile) => {
         const filePath = buildSafeStoragePath(user.id, file.name)
+        let uploadedToStorage = false
 
         try {
-          // 1. Storage upload (standard for average files, resumable for large files)
           setUploadProgress(uploadInfo.id, 10)
           if (file.size > RESUMABLE_UPLOAD_THRESHOLD_BYTES) {
             await uploadResumable(file, filePath, uploadInfo)
@@ -342,12 +650,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             if (storageError) throw storageError
             setUploadProgress(uploadInfo.id, 70)
           }
-
-          // 2. Database Insert
-          // We can pre-calculate the public URL for the record even if it's private,
-          // but we'll use signed URLs for the actual preview.
-          const { data: publicUrlData } = supabase.storage.from('files').getPublicUrl(filePath)
-          const thumbnailUrl = file.type.startsWith('image/') ? publicUrlData.publicUrl : undefined
+          uploadedToStorage = true
 
           const { data: fileData, error: dbError } = await supabase
             .from('files')
@@ -357,43 +660,39 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
               file_path: filePath,
               file_size: file.size,
               mime_type: file.type || 'application/octet-stream',
-              thumbnail_url: thumbnailUrl,
+              thumbnail_url: null,
             })
             .select()
             .single()
 
-          if (dbError) throw dbError
+          if (dbError) {
+            await supabase.storage.from('files').remove([filePath])
+            throw dbError
+          }
 
-          // 3. Update UI state (Immediate)
           setFiles((prev) => [fileData as FileItem, ...prev])
           setUploadProgress(uploadInfo.id, 100)
 
-          // Small delay before removing from progress bar for UX
           setTimeout(() => {
             setUploadingFiles((prev) => prev.filter((u) => u.id !== uploadInfo.id))
           }, 500)
-
-        } catch (error: any) {
+        } catch (error: unknown) {
           console.error(`Upload failed for ${file.name}:`, error)
-          toast.error(error?.message ? `Failed to upload ${file.name}: ${error.message}` : `Failed to upload ${file.name}`)
+          const message = error instanceof Error ? error.message : undefined
+          if (uploadedToStorage && message?.includes('timed out')) {
+            await supabase.storage.from('files').remove([filePath]).catch(() => undefined)
+          }
+          toast.error(message ? `Failed to upload ${file.name}: ${message}` : `Failed to upload ${file.name}`)
           setUploadingFiles((prev) => prev.filter((u) => u.id !== uploadInfo.id))
         }
       }
 
-      // Execute all uploads in parallel
-      await Promise.all(fileArray.map((file, index) => uploadSingleFile(file, newUploads[index])))
+      await Promise.all(acceptedFiles.map((file, index) => uploadSingleFile(file, newUploads[index])))
     },
-    // Bug 1 fix: supabase is a module-level singleton — removing it from
-    // the dep array prevents stale closures that could capture user=null.
-    [user]
+    [user, usedStorage, totalStorage]
   )
 
-  /**
-   * Soft-deletes a file by marking it as trashed.
-   * This is a reversible operation managed via the `is_trashed` flag.
-   */
-  const trashFile = useCallback(async (id: string) => {
-    console.log('Trashing file:', id)
+  const trashFile = useCallback(async (id: string): Promise<boolean> => {
     const now = new Date().toISOString()
     const { error } = await supabase
       .from('files')
@@ -403,127 +702,154 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (error) {
       console.error('Trash error:', error)
       toast.error('Failed to move to trash')
-    } else {
-      setFiles((prev) =>
-        prev.map((f) => (f.id === id ? { ...f, is_trashed: true, trashed_date: now } : f))
-      )
-      console.log('File trashed successfully')
+      return false
     }
+
+    setFiles((prev) =>
+      prev.map((f) => (f.id === id ? { ...f, is_trashed: true, trashed_date: now } : f))
+    )
+    return true
   }, [])
 
-  const restoreFile = useCallback(async (id: string) => {
-    console.log('Restoring file:', id)
-    const { error } = await supabase
-      .from('files')
-      .update({ is_trashed: false, trashed_date: null })
-      .eq('id', id)
+  const restoreFile = useCallback(
+    async (id: string): Promise<boolean> => {
+      const fileToRestore = files.find((f) => f.id === id)
+      if (fileToRestore && usedStorage + fileToRestore.file_size > totalStorage) {
+        toast.error('Not enough storage space to restore this file')
+        return false
+      }
 
-    if (error) {
-      console.error('Restore error:', error)
-      toast.error('Failed to restore file')
-    } else {
+      const { error } = await supabase
+        .from('files')
+        .update({ is_trashed: false, trashed_date: null })
+        .eq('id', id)
+
+      if (error) {
+        console.error('Restore error:', error)
+        toast.error(error.message || 'Failed to restore file')
+        return false
+      }
+
       setFiles((prev) =>
         prev.map((f) => (f.id === id ? { ...f, is_trashed: false, trashed_date: undefined } : f))
       )
-      console.log('File restored successfully')
-    }
-  }, [])
+      return true
+    },
+    [files, usedStorage, totalStorage]
+  )
 
-  /**
-   * Permanently deletes a file from both the storage bucket and the database.
-   * This operation is irreversible and ensures all data is scrubbed.
-   */
-  const permanentDeleteFile = useCallback(async (id: string) => {
-    console.log('Permanently deleting file:', id)
-    const fileToDelete = files.find(f => f.id === id)
-    if (!fileToDelete) return
+  const permanentDeleteFile = useCallback(
+    async (id: string): Promise<boolean> => {
+      const fileToDelete = files.find((f) => f.id === id)
+      if (!fileToDelete) return false
 
-    // 1. Delete from Storage
-    // Ensure we are using the exact path returned from metadata
-    const { error: storageError } = await supabase.storage.from('files').remove([fileToDelete.file_path])
-    if (storageError) {
-      console.warn('Storage deletion warning:', storageError)
-    }
+      const { error: storageError } = await supabase.storage.from('files').remove([fileToDelete.file_path])
+      if (storageError) {
+        console.error('Storage deletion error:', storageError)
+        toast.error('Failed to delete file from storage')
+        return false
+      }
 
-    // 2. Delete from DB
-    const { error: dbError } = await supabase.from('files').delete().eq('id', id)
+      signedUrlCacheRef.current.delete(fileToDelete.file_path)
 
-    if (dbError) {
-      console.error('Permanent delete error:', dbError)
-      toast.error('Failed to delete metadata')
-    } else {
+      const { error: dbError } = await supabase.from('files').delete().eq('id', id)
+
+      if (dbError) {
+        console.error('Permanent delete error:', dbError)
+        toast.error('Failed to delete metadata')
+        return false
+      }
+
       setFiles((prev) => prev.filter((f) => f.id !== id))
-      console.log('File permanently deleted from DB and State')
-    }
-  }, [files])
+      return true
+    },
+    [files]
+  )
 
-  const getSignedUrl = useCallback(async (path: string) => {
-    const { data, error } = await supabase.storage.from('files').createSignedUrl(path, 3600) // 1 hour
-    if (error) {
-      console.error('Error creating signed URL:', error)
-      return null
-    }
-    return data.signedUrl
-  }, [])
+  const emptyTrash = useCallback(async (): Promise<boolean> => {
+    if (!user) return false
 
-  const emptyTrash = useCallback(async () => {
-    const trashedFiles = files.filter(f => f.is_trashed)
-    const trashedPaths = trashedFiles.map(f => f.file_path)
-    console.log('Emptying trash. Files to delete:', trashedFiles.length)
+    const trashedFiles = files.filter((f) => f.is_trashed)
+    if (trashedFiles.length === 0) return false
 
-    if (trashedPaths.length > 0) {
-      const { error: storageError } = await supabase.storage.from('files').remove(trashedPaths)
-      if (storageError) console.warn('Storage emptyTrash warning:', storageError)
+    const trashedPaths = trashedFiles.map((f) => f.file_path)
+
+    const { error: storageError } = await supabase.storage.from('files').remove(trashedPaths)
+    if (storageError) {
+      console.error('Storage emptyTrash error:', storageError)
+      toast.error('Failed to remove trashed files from storage')
+      return false
     }
 
-    const { error: dbError } = await supabase.from('files').delete().eq('is_trashed', true)
+    for (const path of trashedPaths) {
+      signedUrlCacheRef.current.delete(path)
+    }
+
+    const { error: dbError } = await supabase
+      .from('files')
+      .delete()
+      .eq('user_id', user.id)
+      .eq('is_trashed', true)
 
     if (dbError) {
       console.error('Empty trash error:', dbError)
       toast.error('Failed to empty trash')
-    } else {
-      setFiles((prev) => prev.filter((f) => !f.is_trashed))
-      toast.success(`Cleared ${trashedFiles.length} items from trash`)
-      console.log('Trash emptied successfully')
+      return false
     }
-  }, [files])
 
-  const renameFile = useCallback(async (id: string, newName: string) => {
-    const { error } = await supabase.from('files').update({ file_name: newName }).eq('id', id)
+    setFiles((prev) => prev.filter((f) => !f.is_trashed))
+    toast.success(`Cleared ${trashedFiles.length} items from trash`)
+    return true
+  }, [user, files])
 
-    if (error) toast.error('Failed to rename file')
-    else {
-      setFiles((prev) => prev.map((f) => (f.id === id ? { ...f, file_name: newName } : f)))
+  const renameFile = useCallback(async (id: string, newName: string): Promise<boolean> => {
+    const trimmed = newName.trim()
+    if (!trimmed) {
+      toast.error('File name cannot be empty')
+      return false
     }
-  }, [])
 
-  const toggleShare = useCallback(async (id: string) => {
-    const file = files.find(f => f.id === id)
-    if (!file) return
-
-    const newIsShared = !file.is_shared
-    const shareUrl = newIsShared ? `${window.location.origin}/share/${id}` : null
-
-    console.log('Toggling share for:', id, 'New status:', newIsShared)
-
-    const { error } = await supabase
-      .from('files')
-      .update({ is_shared: newIsShared, share_url: shareUrl })
-      .eq('id', id)
+    const { error } = await supabase.from('files').update({ file_name: trimmed }).eq('id', id)
 
     if (error) {
-      console.error('Toggle share error:', error)
-      toast.error('Failed to update share status')
-    } else {
+      console.error('Rename error:', error)
+      toast.error('Failed to rename file')
+      return false
+    }
+
+    setFiles((prev) => prev.map((f) => (f.id === id ? { ...f, file_name: trimmed } : f)))
+    return true
+  }, [])
+
+  const toggleShare = useCallback(
+    async (id: string): Promise<boolean> => {
+      const file = files.find((f) => f.id === id)
+      if (!file) return false
+
+      const newIsShared = !file.is_shared
+      const shareUrl = newIsShared ? `${window.location.origin}/share/${id}` : null
+
+      const { error } = await supabase
+        .from('files')
+        .update({ is_shared: newIsShared, share_url: shareUrl })
+        .eq('id', id)
+
+      if (error) {
+        console.error('Toggle share error:', error)
+        toast.error('Failed to update share status')
+        return false
+      }
+
       setFiles((prev) =>
         prev.map((f) =>
           f.id === id ? { ...f, is_shared: newIsShared, share_url: shareUrl || undefined } : f
         )
       )
       toast.success(newIsShared ? 'Sharing enabled' : 'Sharing disabled')
-      console.log('Share status updated successfully')
-    }
-  }, [files])
+      return true
+    },
+    [files]
+  )
 
   const refreshFiles = useCallback(async () => {
     if (!user) {
@@ -542,48 +868,71 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
   }, [user, fetchFiles])
 
-  const contextValue = React.useMemo(() => ({
-    user,
-    files,
-    viewMode,
-    sortBy,
-    sortOrder,
-    searchQuery,
-    activeSection,
-    uploadingFiles,
-    login,
-    signup,
-    logout,
-    uploadFiles,
-    trashFile,
-    restoreFile,
-    permanentDeleteFile,
-    emptyTrash,
-    renameFile,
-    toggleShare,
-    refreshFiles,
-    setViewMode,
-    setSortBy,
-    setSortOrder,
-    setSearchQuery,
-    setActiveSection,
-    getSignedUrl,
-    totalStorage,
-    usedStorage,
-    loading,
-    syncing,
-  }), [
-    user, files, viewMode, sortBy, sortOrder, searchQuery, activeSection,
-    uploadingFiles, login, signup, logout, uploadFiles, trashFile,
-    restoreFile, permanentDeleteFile, emptyTrash, renameFile, toggleShare,
-    refreshFiles, getSignedUrl, totalStorage, usedStorage, loading, syncing
-  ])
-
-  return (
-    <AppContext.Provider value={contextValue}>
-      {children}
-    </AppContext.Provider>
+  const contextValue = React.useMemo(
+    () => ({
+      user,
+      files,
+      viewMode,
+      sortBy,
+      sortOrder,
+      searchQuery,
+      activeSection,
+      uploadingFiles,
+      login,
+      signup,
+      resetPassword,
+      updateProfile,
+      logout,
+      uploadFiles,
+      trashFile,
+      restoreFile,
+      permanentDeleteFile,
+      emptyTrash,
+      renameFile,
+      toggleShare,
+      refreshFiles,
+      setViewMode,
+      setSortBy,
+      setSortOrder,
+      setSearchQuery,
+      setActiveSection,
+      getSignedUrl,
+      totalStorage,
+      usedStorage,
+      loading,
+      syncing,
+    }),
+    [
+      user,
+      files,
+      viewMode,
+      sortBy,
+      sortOrder,
+      searchQuery,
+      activeSection,
+      uploadingFiles,
+      login,
+      signup,
+      resetPassword,
+      updateProfile,
+      logout,
+      uploadFiles,
+      trashFile,
+      restoreFile,
+      permanentDeleteFile,
+      emptyTrash,
+      renameFile,
+      toggleShare,
+      refreshFiles,
+      getSignedUrl,
+      totalStorage,
+      usedStorage,
+      loading,
+      syncing,
+    ]
   )
+
+  return <AppContext.Provider value={contextValue}>{children}</AppContext.Provider>
 }
 
 export function useApp() {
